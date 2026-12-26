@@ -1,8 +1,6 @@
 <img width="2400" height="720" alt="image" src="https://github.com/user-attachments/assets/b9be6633-d473-48d1-9465-0c6939f7b5b6" />
 DynamicSpotify
 
-DynamicSpotify open and closed, shown with a sample song
-
 A Dynamic Island style mini player for Spotify web in Brave or Chrome. Unofficial project, not affiliated with or endorsed by Spotify or Apple.
 
 Made by Danndevs.
