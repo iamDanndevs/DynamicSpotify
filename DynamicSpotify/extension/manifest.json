@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "DynamicSpotify",
+  "version": "4.0",
+  "description": "Sends what open.spotify.com is playing to the DynamicSpotify app on this PC.",
+  "host_permissions": ["http://127.0.0.1/*", "https://open.spotify.com/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    { "matches": ["https://open.spotify.com/*"], "js": ["page.js"], "run_at": "document_start", "world": "MAIN" },
+    { "matches": ["https://open.spotify.com/*"], "js": ["bridge.js"], "run_at": "document_start" }
+  ]
+}
