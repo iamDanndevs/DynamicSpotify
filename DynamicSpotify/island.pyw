@@ -103,6 +103,27 @@ def command(name, *args):
             await getattr(SESSION, name)(*args)
     asyncio.run_coroutine_threadsafe(go(), LOOP)
 
+COLS, ROWS, PLACE = 9, 6, os.path.join(HERE, "position.json")
+
+class Grid(QWidget):
+    """Click-through overlay showing where the island can land."""
+    def __init__(self):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
+                         | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.points, self.target = [], None
+
+    def paintEvent(self, _):
+        q = QPainter(self)
+        q.setRenderHint(QPainter.Antialiasing)
+        for point in self.points:
+            chosen = point == self.target
+            q.setPen(QPen(QColor(160, 100, 255, 255 if chosen else 110), 2))
+            q.setBrush(QColor(160, 100, 255, 90 if chosen else 30))
+            x, y = point[0] - self.x(), point[1] - self.y()
+            w, h = (144, 36) if chosen else (44, 14)
+            q.drawRoundedRect(QRectF(x - w/2, y + 18 - h/2, w, h), h/2, h/2)
+
 class Island(QWidget):
     def __init__(self):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool | Qt.WindowDoesNotAcceptFocus)
@@ -110,7 +131,16 @@ class Island(QWidget):
         self.p, self.t, self.opened, self.away, self.offset = 0.0, 0.0, False, 0.0, 0.0
         self.page, self.liked, self.art_raw, self.art = 0, set(), None, QImage()
         screen = QApplication.primaryScreen().geometry()
-        self.setGeometry(screen.center().x() - 252, screen.top(), 504, 194)
+        self.screen_area, self.grid = screen, Grid()
+        self.press, self.dragging = None, False
+        try:
+            with open(PLACE) as file:
+                fx, fy = json.load(file)
+        except (OSError, ValueError):
+            fx, fy = .5, 0
+        self.goal = self.snap(screen.left() + fx*screen.width(), screen.top() + fy*screen.height())
+        self.cx, self.cy = map(float, self.goal)
+        self.setGeometry(round(self.cx) - 252, round(self.cy), 504, 194)
         self.last, self.raised = time.monotonic(), 0.0
         self.timer = QTimer(self, timeout=self.tick)
         self.timer.setTimerType(Qt.PreciseTimer)
@@ -125,6 +155,13 @@ class Island(QWidget):
         if not visible:
             self.opened = False
             return
+        if self.press and not self.dragging and now - self.pressed_at > .3:
+            self.start_drag()
+        if not self.dragging:
+            k = 1 - math.exp(-14*dt)                 # smooth glide, about 0.3 s
+            self.cx += (self.goal[0] - self.cx)*k
+            self.cy += (self.goal[1] - self.cy)*k
+        self.move(round(self.cx) - 252, round(self.cy))
         w, h = 144 + 332*self.p, 36 + 158*self.p     # 144x36 -> 476x194
         inside = QRectF(self.x() + 252 - w/2, self.y(), w, h).contains(QPointF(QCursor.pos()))
         self.away = 0 if inside else self.away + dt
@@ -139,6 +176,54 @@ class Island(QWidget):
         if S["art"] != self.art_raw:
             self.art_raw, self.art = S["art"], QImage.fromData(S["art"])
         self.update()
+
+    def points(self):
+        a = self.screen_area
+        left, right = a.left() + 252, a.left() + a.width() - 252
+        top, bottom = a.top(), a.top() + a.height() - 194
+        return [(round(left + (right - left)*c/(COLS - 1)), round(top + (bottom - top)*r/(ROWS - 1)))
+                for c in range(COLS) for r in range(ROWS)]
+
+    def snap(self, x, y):
+        return min(self.points(), key=lambda p: (p[0] - x)**2 + (p[1] - y)**2)
+
+    def start_drag(self):
+        self.dragging, self.opened = True, False
+        self.grid.points = self.points()
+        self.grid.setGeometry(self.screen_area)
+        self.grid.show()
+        self.raise_()
+
+    def mouseMoveEvent(self, e):
+        if not self.press:
+            return
+        start, origin, _ = self.press
+        delta = e.globalPosition() - start
+        if not self.dragging and delta.manhattanLength() > 8:
+            self.start_drag()
+        if self.dragging:
+            a = self.screen_area
+            self.cx = max(a.left() + 252, min(origin[0] + delta.x(), a.left() + a.width() - 252))
+            self.cy = max(a.top(), min(origin[1] + delta.y(), a.top() + a.height() - 194))
+            self.grid.target = self.snap(self.cx, self.cy)
+            self.grid.update()
+
+    def mouseReleaseEvent(self, e):
+        if not self.press:
+            return
+        click, dragged = self.press[2], self.dragging
+        self.press, self.dragging = None, False
+        if not dragged:
+            self.click(click)
+            return
+        self.grid.hide()
+        self.goal = self.snap(self.cx, self.cy)
+        a = self.screen_area
+        try:
+            with open(PLACE, "w") as file:
+                json.dump([(self.goal[0] - a.left()) / a.width(), (self.goal[1] - a.top()) / a.height()], file)
+        except OSError as error:
+            print(error)
 
     def wheelEvent(self, e):                         # scroll: nudge lyric timing
         self.offset += .25 if e.angleDelta().y() > 0 else -.25
@@ -192,15 +277,19 @@ class Island(QWidget):
         w, h = 144 + 332*p, 36 + 158*p
         r, f = 18 + 14*p, 10 + 4*p
         q.translate(252 - w/2, 0)
-        shape = QPainterPath(QPointF(-f, 0))          # flared notch, flush with screen top
-        shape.quadTo(0, 0, 0, f)
-        shape.lineTo(0, h - r)
-        shape.quadTo(0, h, r, h)
-        shape.lineTo(w - r, h)
-        shape.quadTo(w, h, w, h - r)
-        shape.lineTo(w, f)
-        shape.quadTo(w, 0, w + f, 0)
-        shape.closeSubpath()
+        if self.y() > self.screen_area.top() + 2:
+            shape = QPainterPath()
+            shape.addRoundedRect(QRectF(0, 0, w, h), r, r)
+        else:
+            shape = QPainterPath(QPointF(-f, 0))          # flared notch, flush with screen top
+            shape.quadTo(0, 0, 0, f)
+            shape.lineTo(0, h - r)
+            shape.quadTo(0, h, r, h)
+            shape.lineTo(w - r, h)
+            shape.quadTo(w, h, w, h - r)
+            shape.lineTo(w, f)
+            shape.quadTo(w, 0, w + f, 0)
+            shape.closeSubpath()
         q.fillPath(shape, QColor("#08080a"))
         q.setClipPath(shape)
         if p < .5:                                    # collapsed
@@ -282,13 +371,18 @@ class Island(QWidget):
             menu.addAction("Stop starting with Windows", lambda: autostart(False))
             menu.exec(e.globalPosition().toPoint())
             return
+        if e.button() == Qt.LeftButton:
+            self.press = (e.globalPosition(), (self.cx, self.cy), e.position())
+            self.pressed_at = time.monotonic()
+
+    def click(self, point):
         if not self.opened:
             self.opened = True
             return
         if self.p < .9:
             return
-        x = e.position().x() - 14
-        y = e.position().y()
+        x = point.x() - 14
+        y = point.y()
         if 100 <= y <= 120 and 60 <= x <= 412 and self.page == 0 and S["dur"]:
             seek = (x - 60)/352 * S["dur"]
             S.update(pos=seek, stamp=time.time())
